@@ -6,7 +6,11 @@
   const app = document.getElementById('app');
   const fab = document.getElementById('fab');
   const who = document.getElementById('who');
-  const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,reflected_note,reflected_at,reported_to,reported_other,official_reply';
+  const FULL_COLS = 'id,created_at,citizen_no,category,village,body,body_preview,photo_path,status,hold_reason,me_too_count,comment_count,reflected_note,reflected_at,reported_to,reported_other,official_reply';
+  // 沒登入只能讀摘要（資料庫也只開放這些欄位）
+  const PREVIEW_COLS = 'id,created_at,citizen_no,category,village,body_preview,status,me_too_count,comment_count,reflected_at';
+  const postCols = () => (me ? FULL_COLS : PREVIEW_COLS);
+  const bodyText = p => (p.body != null ? p.body : (p.body_preview || '') + '…');
   const IDEA_COLS = 'id,created_at,citizen_no,body,status,like_count';
 
   if (!window.supabase) {
@@ -145,6 +149,12 @@
     pageLogin(next, why);
     return true;
   }
+  // 沒登入時的「登入看更多」框
+  function loginTeaser(next, text) {
+    return h('div', { class: 'notice warn' },
+      h('p', {}, '🔒 ' + text),
+      h('button', { class: 'btn line', onclick: () => startLineLogin(next) }, '用 LINE 登入'));
+  }
   function pageLogin(next, why) {
     fab.hidden = true;
     render(h('section', { class: 'card' },
@@ -258,7 +268,7 @@
 
     const catSel = categorySelect(filters.cat, true);
     const areaSel = villageSelect(filters.area, true);
-    const qIn = h('input', { type: 'search', placeholder: '🔍 搜尋內容，例如：路燈、垃圾車', 'aria-label': '搜尋' });
+    const qIn = h('input', { type: 'search', placeholder: me ? '🔍 搜尋內容，例如：路燈、垃圾車' : '🔍 搜尋（登入可搜完整內容）', 'aria-label': '搜尋' });
     qIn.value = filters.q || '';
     const qForm = h('form', { class: 'search', onsubmit: (ev) => { ev.preventDefault(); filters.q = qIn.value.trim(); changed(); } },
       qIn, h('button', { type: 'submit', class: 'btn small' }, '搜尋'));
@@ -277,13 +287,13 @@
       moreBtn.hidden = true;
       const loading = h('p', { class: 'empty' }, '載入中…');
       listEl.append(loading);
-      let q = sb.from('posts').select(POST_COLS).eq('status', 'public');
+      let q = sb.from('posts').select(postCols()).eq('status', 'public');
       if (filters.cat) q = q.eq('category', filters.cat);
       if (filters.area.startsWith('area:')) {
         const a = C.areas.find(x => 'area:' + x.id === filters.area);
         if (a) q = q.in('village', a.groups.flatMap(g => g.villages));
       } else if (filters.area) q = q.eq('village', filters.area);
-      if (filters.q) q = q.ilike('body', '%' + filters.q.replace(/[\\%_]/g, m => '\\' + m) + '%');
+      if (filters.q) q = q.ilike(me ? 'body' : 'body_preview', '%' + filters.q.replace(/[\\%_]/g, m => '\\' + m) + '%');
       if (filters.sort === 'hot') q = q.order('me_too_count', { ascending: false });
       q = q.order('created_at', { ascending: false }).range(offset, offset + C.pageSize - 1);
       const { data, error } = await q;
@@ -315,7 +325,8 @@
     return h('article', { class: 'card' },
       h('a', { class: 'post-link', href: '#/post/' + p.id },
         postMeta(p),
-        h('div', { class: 'body clip' }, p.body),
+        h('div', { class: 'body clip' }, bodyText(p)),
+        me ? null : h('div', { class: 'rep-tag' }, '🔒 用 LINE 登入看完整內容'),
         reportedText(p) ? h('div', { class: 'rep-tag' }, '📮 ' + reportedText(p) + (p.official_reply ? '・有官方回覆' : '')) : null,
         url ? h('img', { class: 'thumb', src: url, alt: '附圖', loading: 'lazy' }) : null,
         stamp(p)),
@@ -484,7 +495,7 @@
   async function pageDetail(id) {
     fab.hidden = false;
     render(h('p', { class: 'empty' }, '載入中…'));
-    const { data: p, error } = await sb.from('posts').select(POST_COLS).eq('id', id).maybeSingle();
+    const { data: p, error } = await sb.from('posts').select(postCols()).eq('id', id).maybeSingle();
     if (error) { render(h('div', { class: 'notice err' }, friendlyError(error))); return; }
     if (!p) {
       render(h('div', { class: 'notice warn' }, '找不到這篇，可能還在等岳志看過，或已經被藏起來。'),
@@ -563,7 +574,8 @@
       !isPublic ? h('div', { class: 'notice warn' }, '這篇只有你看得到：小志先幫你保留（' + (p.hold_reason || '需要再看一下') + '），岳志看過就會公開。') : null,
       h('article', { class: 'card' },
         postMeta(p),
-        h('div', { class: 'body' }, p.body),
+        h('div', { class: 'body' }, bodyText(p)),
+        me ? null : loginTeaser('#/post/' + p.id, '登入看完整內容、照片和官方回覆'),
         reportedBox(p),
         urls[p.photo_path] ? h('img', { class: 'photo', src: urls[p.photo_path], alt: '附圖' }) : null,
         stamp(p),
@@ -572,10 +584,12 @@
           isPublic ? ideaBtn : null,
           h('button', { class: 'btn small', onclick: () => share(p) }, '分享'),
           isPublic ? h('button', { class: 'btn link small', onclick: () => report('post', p.id) }, '檢舉') : null)),
-      h('section', { class: 'card' }, h('h2', {}, '💡 大家的點子'), isPublic ? cForm : null, ideasEl),
+      h('section', { class: 'card' }, h('h2', {}, '💡 大家的點子'),
+        me ? [isPublic ? cForm : null, ideasEl]
+          : loginTeaser('#/post/' + p.id, p.comment_count ? '目前有 ' + p.comment_count + ' 個點子，登入後就能看、也能按讚' : '登入後就能提點子')),
       h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁'))
     );
-    loadIdeas();
+    if (me) loadIdeas();
   }
 
   async function report(type, id) {
@@ -590,7 +604,7 @@
 
   async function share(p) {
     const url = redirectUri() + '#/post/' + p.id;
-    const text = '【小人物吐苦水】' + p.body.slice(0, 40) + (p.body.length > 40 ? '…' : '');
+    const b = bodyText(p); const text = '【小人物吐苦水】' + b.slice(0, 40) + (b.length > 40 ? '…' : '');
     try {
       if (navigator.share) { await navigator.share({ title: '小人物吐苦水', text, url }); return; }
       await navigator.clipboard.writeText(text + '\n' + url);
@@ -604,7 +618,7 @@
     fab.hidden = false;
     if (!me.citizenNo) { render(h('p', { class: 'empty' }, '你還沒發過文。'), h('a', { class: 'btn primary block', href: '#/new' }, '我要吐苦水')); return; }
     render(h('p', { class: 'empty' }, '載入中…'));
-    const { data, error } = await sb.from('posts').select(POST_COLS).eq('citizen_no', me.citizenNo).order('created_at', { ascending: false });
+    const { data, error } = await sb.from('posts').select(postCols()).eq('citizen_no', me.citizenNo).order('created_at', { ascending: false });
     if (error) { render(h('div', { class: 'notice err' }, friendlyError(error))); return; }
     const [urls, mine] = await Promise.all([signedUrls(data.map(p => p.photo_path)), myMeTooSet(data.map(p => p.id))]);
     render(h('h1', {}, '我發過的文'),
