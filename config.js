@@ -2,6 +2,7 @@
 window.TKS_CONFIG = {
   supabaseUrl: 'https://auheyogdyhamgewxpuwh.supabase.co',
   supabaseKey: 'sb_publishable_NOGZ9l-2r5vY8GxHY_G-1w_KS0gIv1O',
+  lineChannelId: '2012858777',   // LINE Login 頻道（小人物吐苦水），可公開
 
   // 2026-11-27 依市長信箱 1,918 件（2023 年後）分析，岳志選定 7 大項＋其他
   categories: [

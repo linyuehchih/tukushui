@@ -1,18 +1,20 @@
-// 小人物吐苦水：市民用的網頁（首頁列表、發文、文章討論、版規、我的發文）
+// 小人物吐苦水：市民用的網頁（第二版：LINE 登入、搜尋、我也遇過、點子與按讚）
 (function () {
   'use strict';
 
   const C = window.TKS_CONFIG;
   const app = document.getElementById('app');
   const fab = document.getElementById('fab');
+  const who = document.getElementById('who');
   const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,reflected_note,reflected_at';
+  const IDEA_COLS = 'id,created_at,citizen_no,body,status,like_count';
 
   if (!window.supabase) {
     app.textContent = '網頁載入失敗，請檢查網路後重新整理。';
     return;
   }
   const sb = window.supabase.createClient(C.supabaseUrl, C.supabaseKey, {
-    auth: { persistSession: true, autoRefreshToken: true, storageKey: 'tks-auth' }
+    auth: { persistSession: true, autoRefreshToken: true, storageKey: 'tks-auth', detectSessionInUrl: false }
   });
 
   // ---------- 小工具 ----------
@@ -45,6 +47,11 @@
     get(k, d) { try { const v = localStorage.getItem('tks-' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('tks-' + k, JSON.stringify(v)); } catch (e) { /* 私密視窗可能不能存，沒關係 */ } }
   };
+  const once = {
+    get(k) { try { return JSON.parse(sessionStorage.getItem('tks-' + k) || 'null'); } catch (e) { return null; } },
+    set(k, v) { try { sessionStorage.setItem('tks-' + k, JSON.stringify(v)); } catch (e) { /* 不能存也沒關係 */ } },
+    del(k) { try { sessionStorage.removeItem('tks-' + k); } catch (e) { /* 沒關係 */ } }
+  };
   const catOf = id => C.categories.find(c => c.id === id) || { name: '其他', icon: '💬' };
   function timeAgo(iso) {
     const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -61,18 +68,6 @@
     if (/fetch|network/i.test(m)) return '網路好像不太穩，請稍後再試。';
     return '發生錯誤，請稍後再試。';
   }
-  async function ensureSession() {
-    const { data } = await sb.auth.getSession();
-    if (data.session) {
-      // 確認這個身分還有效（被清掉的話就換一個新的匿名身分）
-      const { data: u, error: ue } = await sb.auth.getUser();
-      if (!ue && u && u.user) return u.user.id;
-      await sb.auth.signOut({ scope: 'local' });
-    }
-    const { data: d2, error } = await sb.auth.signInAnonymously();
-    if (error) throw new Error('暫時無法連線，請稍後再試。');
-    return d2.user.id;
-  }
   async function signedUrls(paths) {
     const list = [...new Set(paths.filter(Boolean))];
     if (!list.length) return {};
@@ -81,6 +76,89 @@
     (data || []).forEach(x => { if (x.signedUrl) map[x.path] = x.signedUrl; });
     return map;
   }
+
+  // ---------- LINE 登入 ----------
+  let me = null; // { userId, citizenNo }
+  const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
+  function b64url(bytes) {
+    return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function randomStr(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return b64url(a); }
+  async function startLineLogin(next) {
+    const state = randomStr(16), nonce = randomStr(16), verifier = randomStr(48);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    once.set('login', { state, nonce, verifier, next: next || location.hash || '#/' });
+    const q = new URLSearchParams({
+      response_type: 'code', client_id: C.lineChannelId, redirect_uri: redirectUri(),
+      state, scope: 'openid profile', nonce, code_challenge: challenge, code_challenge_method: 'S256'
+    });
+    location.href = 'https://access.line.me/oauth2/v2.1/authorize?' + q.toString();
+  }
+  async function finishLineLoginIfAny() {
+    const qs = new URLSearchParams(location.search);
+    if (!qs.has('code') && !qs.has('error')) return;
+    const saved = once.get('login');
+    once.del('login');
+    const next = (saved && saved.next) || '#/';
+    history.replaceState(null, '', redirectUri() + next);
+    if (qs.has('error')) { toast('LINE 登入沒有完成'); return; }
+    if (!saved || saved.state !== qs.get('state')) { toast('登入逾時，請再按一次「用 LINE 登入」'); return; }
+    render(h('p', { class: 'empty' }, '登入中…'));
+    try {
+      const { data, error } = await sb.functions.invoke('line-login', {
+        body: { code: qs.get('code'), redirectUri: redirectUri(), codeVerifier: saved.verifier, nonce: saved.nonce }
+      });
+      if (error || !data || !data.token_hash) {
+        let msg = 'LINE 登入失敗，請再試一次';
+        try { const j = error && error.context && await error.context.json(); if (j && j.error) msg = j.error; } catch (e) { /* 用預設訊息 */ }
+        throw new Error(msg);
+      }
+      const v = await sb.auth.verifyOtp({ token_hash: data.token_hash, type: 'magiclink' });
+      if (v.error) throw new Error('LINE 登入失敗，請再試一次');
+      toast('登入成功！');
+    } catch (e) { toast(friendlyError(e)); }
+  }
+  async function loadMe() {
+    me = null;
+    const { data } = await sb.auth.getSession();
+    const s = data.session;
+    if (s && s.user && s.user.is_anonymous) { await sb.auth.signOut({ scope: 'local' }); }
+    else if (s) {
+      const r = await sb.from('devices').select('citizen_no').eq('user_id', s.user.id).maybeSingle();
+      if (r.error && /JWT|token/i.test(r.error.message)) { await sb.auth.signOut({ scope: 'local' }); }
+      else me = { userId: s.user.id, citizenNo: r.data ? r.data.citizen_no : null };
+    }
+    drawWho();
+  }
+  function drawWho() {
+    if (me) {
+      who.replaceChildren(
+        h('div', {}, me.citizenNo ? '花蓮市民 #' + me.citizenNo : '已登入'),
+        h('button', { class: 'btn small', onclick: async () => { await sb.auth.signOut(); me = null; drawWho(); toast('已登出'); route(); } }, '登出'));
+    } else {
+      who.replaceChildren(h('button', { class: 'btn line', onclick: () => startLineLogin() }, 'LINE 登入'));
+    }
+  }
+  // 要登入才能做的事：沒登入就帶去登入頁
+  function needLogin(next, why) {
+    if (me) return false;
+    pageLogin(next, why);
+    return true;
+  }
+  function pageLogin(next, why) {
+    fab.hidden = true;
+    render(h('section', { class: 'card' },
+      h('h1', {}, '請先用 LINE 登入'),
+      h('p', {}, why || '發文、按「我也遇過」、提點子、按讚，都要先登入。'),
+      h('ul', { class: 'hint' },
+        h('li', {}, '別人只看得到「花蓮市民 #編號」，看不到你的 LINE 名稱。'),
+        h('li', {}, '登入是為了避免有人亂留言；只有岳志看得到你的 LINE 名稱。'),
+        h('li', {}, h('a', { href: '#/privacy' }, '隱私權說明'))),
+      h('button', { class: 'btn line block', onclick: () => startLineLogin(next) }, '用 LINE 登入')),
+      h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁')));
+  }
+
+  // ---------- 共用元件 ----------
   function villageSelect(value, withAll) {
     const sel = h('select', { required: !withAll });
     sel.append(h('option', { value: '' }, withAll ? '全部地區' : '請選擇地區'));
@@ -126,12 +204,32 @@
       h('span', {}, '花蓮市民 #' + p.citizen_no),
       h('span', {}, timeAgo(p.created_at)));
   }
-  function myPostIds() { return store.get('my-posts', []); }
-  function addMyPost(id) { const a = myPostIds(); if (!a.includes(id)) { a.unshift(id); store.set('my-posts', a.slice(0, 100)); } }
-  function myMeToo() { return store.get('me-too', []); }
+  // 我按過「我也遇過」的文章（只有登入的人查得到自己的）
+  async function myMeTooSet(postIds) {
+    if (!me || !postIds.length) return new Set();
+    const { data } = await sb.from('me_too').select('post_id').in('post_id', postIds);
+    return new Set((data || []).map(x => x.post_id));
+  }
+  function meTooButton(p, done, onCount) {
+    const countEl = h('span', {}, String(p.me_too_count));
+    const btn = h('button', { class: 'btn small' + (done ? ' on' : ''), disabled: done || p.status !== 'public', onclick: async (ev) => {
+      ev.preventDefault();
+      if (needLogin('#/post/' + p.id, '按「我也遇過」要先登入，一個人只能按一次。')) return;
+      btn.disabled = true;
+      try {
+        const { error: e } = await sb.from('me_too').insert({ post_id: p.id });
+        if (e && e.code !== '23505') throw e;
+        btn.classList.add('on');
+        const { data: fresh } = await sb.from('posts').select('me_too_count').eq('id', p.id).maybeSingle();
+        if (fresh) { countEl.textContent = String(fresh.me_too_count); if (onCount) onCount(fresh.me_too_count); }
+        toast(e ? '你已經按過了' : '收到！你不是一個人。');
+      } catch (e) { btn.disabled = false; toast(friendlyError(e)); }
+    } }, '🙋 我也遇過 ', countEl);
+    return btn;
+  }
 
   // ---------- 首頁 ----------
-  const filters = store.get('filters', { sort: 'new', cat: '', area: '' });
+  const filters = Object.assign({ sort: 'new', cat: '', area: '', q: '' }, store.get('filters', {}));
   if (filters.cat && !C.categories.some(c => c.id === filters.cat)) filters.cat = ''; // 舊分類已改名
   async function pageList() {
     fab.hidden = false;
@@ -141,6 +239,11 @@
 
     const catSel = categorySelect(filters.cat, true);
     const areaSel = villageSelect(filters.area, true);
+    const qIn = h('input', { type: 'search', placeholder: '🔍 搜尋內容，例如：路燈、垃圾車', 'aria-label': '搜尋' });
+    qIn.value = filters.q || '';
+    const qForm = h('form', { class: 'search', onsubmit: (ev) => { ev.preventDefault(); filters.q = qIn.value.trim(); changed(); } },
+      qIn, h('button', { type: 'submit', class: 'btn small' }, '搜尋'));
+    qIn.addEventListener('search', () => { if (!qIn.value && filters.q) { filters.q = ''; changed(); } });
     const sortBtns = [['new', '🕒 最新'], ['hot', '🙋 最多人遇過']].map(([k, label]) =>
       h('button', { class: 'btn small' + (filters.sort === k ? ' on' : ''), onclick: () => { filters.sort = k; changed(); } }, label));
     catSel.addEventListener('change', () => { filters.cat = catSel.value; changed(); });
@@ -161,17 +264,18 @@
         const a = C.areas.find(x => 'area:' + x.id === filters.area);
         if (a) q = q.in('village', a.groups.flatMap(g => g.villages));
       } else if (filters.area) q = q.eq('village', filters.area);
+      if (filters.q) q = q.ilike('body', '%' + filters.q.replace(/[\\%_]/g, m => '\\' + m) + '%');
       if (filters.sort === 'hot') q = q.order('me_too_count', { ascending: false });
       q = q.order('created_at', { ascending: false }).range(offset, offset + C.pageSize - 1);
       const { data, error } = await q;
       loading.remove();
       if (error) { listEl.append(h('div', { class: 'notice err' }, friendlyError(error))); return; }
       if (!data.length && offset === 0) {
-        listEl.append(h('p', { class: 'empty' }, '這裡還沒有人吐苦水。你可以當第一個！'));
+        listEl.append(h('p', { class: 'empty' }, filters.q ? '找不到含「' + filters.q + '」的苦水，換個字試試看。' : '這裡還沒有人吐苦水。你可以當第一個！'));
         return;
       }
-      const urls = await signedUrls(data.map(p => p.photo_path));
-      data.forEach(p => listEl.append(postCard(p, urls[p.photo_path])));
+      const [urls, mine] = await Promise.all([signedUrls(data.map(p => p.photo_path)), myMeTooSet(data.map(p => p.id))]);
+      data.forEach(p => listEl.append(postCard(p, urls[p.photo_path], mine.has(p.id))));
       offset += data.length;
       moreBtn.hidden = data.length < C.pageSize;
     }
@@ -179,28 +283,30 @@
 
     render(
       h('section', { class: 'card' },
+        qForm,
         h('div', { class: 'filters' }, h('label', {}, h('span', { class: 'sr' }, '分類'), catSel), h('label', {}, h('span', { class: 'sr' }, '地區'), areaSel)),
         h('div', { class: 'seg' }, sortBtns)),
       listEl, moreBtn,
-      myPostIds().length ? h('p', { class: 'empty' }, h('a', { href: '#/mine' }, '看我發過的文')) : null
+      me ? h('p', { class: 'empty' }, h('a', { href: '#/mine' }, '看我發過的文')) : null
     );
     load();
   }
 
-  function postCard(p, url) {
+  function postCard(p, url, meTooDone) {
     return h('article', { class: 'card' },
       h('a', { class: 'post-link', href: '#/post/' + p.id },
         postMeta(p),
         h('div', { class: 'body clip' }, p.body),
         url ? h('img', { class: 'thumb', src: url, alt: '附圖', loading: 'lazy' }) : null,
-        stamp(p),
-        h('div', { class: 'counts' },
-          h('span', {}, '🙋 ' + p.me_too_count + ' 人也遇過'),
-          h('span', {}, '💬 ' + p.comment_count + ' 則留言'))));
+        stamp(p)),
+      h('div', { class: 'counts' },
+        meTooButton(p, meTooDone),
+        h('a', { href: '#/post/' + p.id }, '💡 ' + p.comment_count + ' 個點子')));
   }
 
   // ---------- 發文 ----------
   function pageNew() {
+    if (needLogin('#/new', '發文要先登入。別人只看得到「花蓮市民 #編號」。')) return;
     fab.hidden = true;
     const draft = store.get('draft', {});
     const catSel = categorySelect(draft.cat);
@@ -250,18 +356,17 @@
 
       submit.disabled = true; submit.textContent = '送出中…';
       try {
-        const uid = await ensureSession();
         let photo_path = null;
         if (photoBlob) {
-          photo_path = uid + '/' + crypto.randomUUID() + '.jpg';
+          photo_path = me.userId + '/' + crypto.randomUUID() + '.jpg';
           const up = await sb.storage.from('photos').upload(photo_path, photoBlob, { contentType: 'image/jpeg', upsert: false });
           if (up.error) throw new Error('照片上傳失敗，請換一張或先不附照片。');
         }
         const { data, error } = await sb.from('posts')
           .insert({ category: catSel.value, village: vilSel.value, body: text, photo_path })
-          .select('id,status,hold_reason').single();
+          .select('id,status,hold_reason,citizen_no').single();
         if (error) throw error;
-        addMyPost(data.id);
+        if (!me.citizenNo) { me.citizenNo = data.citizen_no; drawWho(); }
         store.set('draft', {});
         if (data.status === 'public') {
           toast('已經上線了！');
@@ -281,7 +386,7 @@
       }
     } },
       h('h1', {}, '✍️ 我要吐苦水'),
-      h('p', { class: 'hint' }, '不用註冊、匿名發文，只會顯示「花蓮市民 #編號」。'),
+      h('p', { class: 'hint' }, '別人只看得到「花蓮市民 #編號」，看不到你的 LINE 名稱。'),
       h('label', { class: 'field' }, '分類', catSel), catHint,
       h('label', { class: 'field' }, '地區', vilSel),
       h('label', { class: 'field', for: 'body' }, '想說什麼'),
@@ -329,61 +434,72 @@
       return;
     }
     const isPublic = p.status === 'public';
-    const urls = await signedUrls([p.photo_path]);
+    const [urls, mine] = await Promise.all([signedUrls([p.photo_path]), myMeTooSet([p.id])]);
 
-    // 我也遇過
-    const done = myMeToo().includes(p.id);
-    const countEl = h('span', {}, String(p.me_too_count));
-    const meTooBtn = h('button', { class: 'btn' + (done ? ' on' : ''), disabled: done || !isPublic, onclick: async () => {
-      meTooBtn.disabled = true;
-      try {
-        await ensureSession();
-        const { error: e } = await sb.from('me_too').insert({ post_id: p.id });
-        if (e && e.code !== '23505') throw e;
-        const a = myMeToo(); a.push(p.id); store.set('me-too', a);
-        meTooBtn.classList.add('on');
-        const { data: fresh } = await sb.from('posts').select('me_too_count').eq('id', p.id).maybeSingle();
-        if (fresh) countEl.textContent = String(fresh.me_too_count);
-        toast('收到！你不是一個人。');
-      } catch (e) { meTooBtn.disabled = false; toast(friendlyError(e)); }
-    } }, '🙋 我也遇過（', countEl, '）');
-
-    const commentsEl = h('div', {});
-    async function loadComments() {
+    // 點子（照讚數排）
+    const ideasEl = h('div', {});
+    async function loadIdeas() {
       const { data, error: e } = await sb.from('comments')
-        .select('id,created_at,citizen_no,body,status').eq('post_id', p.id).neq('status', 'hidden')
-        .order('created_at', { ascending: true });
-      if (e) { commentsEl.replaceChildren(h('div', { class: 'notice err' }, friendlyError(e))); return; }
-      if (!data.length) { commentsEl.replaceChildren(h('p', { class: 'empty' }, '還沒有留言。有解法、有經驗，都歡迎分享！')); return; }
-      commentsEl.replaceChildren(...data.map(c => h('div', { class: 'comment' },
-        h('div', { class: 'meta' }, h('span', {}, '花蓮市民 #' + c.citizen_no), h('span', {}, timeAgo(c.created_at)),
-          c.status === 'held' ? h('span', { class: 'tag' }, '只有你看得到・等岳志看過才公開') : null),
+        .select(IDEA_COLS).eq('post_id', p.id).neq('status', 'hidden')
+        .order('like_count', { ascending: false }).order('created_at', { ascending: true });
+      if (e) { ideasEl.replaceChildren(h('div', { class: 'notice err' }, friendlyError(e))); return; }
+      if (!data.length) { ideasEl.replaceChildren(h('p', { class: 'empty' }, '還沒有點子。你有解法或經驗嗎？按「💡 我有點子」分享！')); return; }
+      let liked = new Set();
+      if (me) {
+        const r = await sb.from('comment_likes').select('comment_id').in('comment_id', data.map(c => c.id));
+        liked = new Set((r.data || []).map(x => x.comment_id));
+      }
+      ideasEl.replaceChildren(...data.map(c => ideaRow(c, liked.has(c.id))));
+    }
+    function ideaRow(c, done) {
+      const countEl = h('span', {}, String(c.like_count));
+      const likeBtn = h('button', { class: 'btn small like' + (done ? ' on' : ''), disabled: done || c.status !== 'public', 'aria-label': '按讚', onclick: async () => {
+        if (needLogin('#/post/' + p.id, '按讚要先登入，一個點子只能按一次。')) return;
+        likeBtn.disabled = true;
+        try {
+          const { error: e } = await sb.from('comment_likes').insert({ comment_id: c.id });
+          if (e && e.code !== '23505') throw e;
+          likeBtn.classList.add('on');
+          countEl.textContent = String(Number(countEl.textContent) + (e ? 0 : 1));
+          toast(e ? '你已經按過讚了' : '謝謝你的讚！');
+        } catch (e) { likeBtn.disabled = false; toast(friendlyError(e)); }
+      } }, '👍 ', countEl);
+      return h('div', { class: 'comment' },
+        h('div', { class: 'idea-head' },
+          h('div', { class: 'meta' }, h('span', {}, '💡 花蓮市民 #' + c.citizen_no), h('span', {}, timeAgo(c.created_at)),
+            c.status === 'held' ? h('span', { class: 'tag' }, '只有你看得到・等岳志看過才公開') : null),
+          likeBtn),
         h('div', { class: 'body' }, c.body),
-        c.status === 'public' ? h('button', { class: 'btn link small', onclick: () => report('comment', c.id) }, '檢舉') : null)));
+        c.status === 'public' ? h('button', { class: 'btn link small', onclick: () => report('comment', c.id) }, '檢舉') : null);
     }
 
-    const cBody = h('textarea', { placeholder: '你有遇過嗎？有什麼辦法？可以打哪個專線？', style: 'min-height:110px' });
+    // 寫點子
+    const cBody = h('textarea', { placeholder: '你的解方或經驗，例如：可以打 1999 請清潔隊來通；我們里長之前這樣處理…', style: 'min-height:110px' });
     const cMsg = h('div', {});
-    const cBtn = h('button', { type: 'submit', class: 'btn primary' }, '留言');
-    const cForm = h('form', { onsubmit: async (ev) => {
+    const cBtn = h('button', { type: 'submit', class: 'btn primary' }, '送出點子');
+    const cForm = h('form', { hidden: true, onsubmit: async (ev) => {
       ev.preventDefault(); cMsg.replaceChildren();
       const text = cBody.value.trim();
       if (!text) return;
-      if (text.length > C.commentMax) { cMsg.append(h('div', { class: 'notice err' }, '留言最多 ' + C.commentMax + ' 字')); return; }
+      if (text.length > C.commentMax) { cMsg.append(h('div', { class: 'notice err' }, '點子最多 ' + C.commentMax + ' 字')); return; }
       cBtn.disabled = true;
       try {
-        await ensureSession();
         const { data, error: e } = await sb.from('comments').insert({ post_id: p.id, body: text })
           .select('id,status,hold_reason').single();
         if (e) throw e;
         cBody.value = '';
         cBody.dispatchEvent(new Event('input'));
-        if (data.status === 'public') toast('留言成功！');
-        else cMsg.append(h('div', { class: 'notice warn' }, '小志先幫你保留這則留言（' + (data.hold_reason || '需要再看一下') + '），岳志看過就會公開。'));
-        await loadComments();
+        if (data.status === 'public') { toast('謝謝你的點子！'); cForm.hidden = true; }
+        else cMsg.append(h('div', { class: 'notice warn' }, '小志先幫你保留這個點子（' + (data.hold_reason || '需要再看一下') + '），岳志看過就會公開。'));
+        await loadIdeas();
       } catch (e) { cMsg.append(h('div', { class: 'notice err' }, friendlyError(e))); }
       cBtn.disabled = false;
     } }, cBody, counterFor(cBody, C.commentMax), cMsg, h('div', { class: 'actions' }, cBtn));
+    const ideaBtn = h('button', { class: 'btn primary', onclick: () => {
+      if (needLogin('#/post/' + p.id, '提點子要先登入。')) return;
+      cForm.hidden = !cForm.hidden;
+      if (!cForm.hidden) cBody.focus();
+    } }, '💡 我有點子');
 
     render(
       !isPublic ? h('div', { class: 'notice warn' }, '這篇只有你看得到：小志先幫你保留（' + (p.hold_reason || '需要再看一下') + '），岳志看過就會公開。') : null,
@@ -393,19 +509,20 @@
         urls[p.photo_path] ? h('img', { class: 'photo', src: urls[p.photo_path], alt: '附圖' }) : null,
         stamp(p),
         h('div', { class: 'actions' },
-          meTooBtn,
+          meTooButton(p, mine.has(p.id)),
+          isPublic ? ideaBtn : null,
           h('button', { class: 'btn small', onclick: () => share(p) }, '分享'),
           isPublic ? h('button', { class: 'btn link small', onclick: () => report('post', p.id) }, '檢舉') : null)),
-      h('section', { class: 'card' }, h('h2', {}, '💬 一起想辦法'), commentsEl, isPublic ? cForm : null),
+      h('section', { class: 'card' }, h('h2', {}, '💡 大家的點子'), isPublic ? cForm : null, ideasEl),
       h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁'))
     );
-    loadComments();
+    loadIdeas();
   }
 
   async function report(type, id) {
+    if (needLogin(location.hash, '檢舉要先登入。')) return;
     if (!confirm('確定要檢舉嗎？\n（例如：點名罵人、造謠、個資、廣告）')) return;
     try {
-      await ensureSession();
       const { error } = await sb.from('reports').insert({ target_type: type, target_id: id });
       if (error && error.code !== '23505') throw error;
       toast(error ? '你已經檢舉過了，謝謝！' : '收到，謝謝你幫忙顧！');
@@ -413,7 +530,7 @@
   }
 
   async function share(p) {
-    const url = location.href.split('#')[0] + '#/post/' + p.id;
+    const url = redirectUri() + '#/post/' + p.id;
     const text = '【小人物吐苦水】' + p.body.slice(0, 40) + (p.body.length > 40 ? '…' : '');
     try {
       if (navigator.share) { await navigator.share({ title: '小人物吐苦水', text, url }); return; }
@@ -424,24 +541,22 @@
 
   // ---------- 我的發文 ----------
   async function pageMine() {
+    if (needLogin('#/mine', '登入後才看得到自己發過的文。')) return;
     fab.hidden = false;
-    const ids = myPostIds();
-    if (!ids.length) { render(h('p', { class: 'empty' }, '這支手機還沒發過文。'), h('a', { class: 'btn primary block', href: '#/new' }, '我要吐苦水')); return; }
+    if (!me.citizenNo) { render(h('p', { class: 'empty' }, '你還沒發過文。'), h('a', { class: 'btn primary block', href: '#/new' }, '我要吐苦水')); return; }
     render(h('p', { class: 'empty' }, '載入中…'));
-    await sb.auth.getSession();
-    const { data, error } = await sb.from('posts').select(POST_COLS).in('id', ids).order('created_at', { ascending: false });
+    const { data, error } = await sb.from('posts').select(POST_COLS).eq('citizen_no', me.citizenNo).order('created_at', { ascending: false });
     if (error) { render(h('div', { class: 'notice err' }, friendlyError(error))); return; }
-    const urls = await signedUrls(data.map(p => p.photo_path));
+    const [urls, mine] = await Promise.all([signedUrls(data.map(p => p.photo_path)), myMeTooSet(data.map(p => p.id))]);
     render(h('h1', {}, '我發過的文'),
-      h('p', { class: 'hint' }, '只記在這支手機上；換手機或清除瀏覽資料就看不到這份清單（文章本身還在）。'),
+      !data.length ? h('p', { class: 'empty' }, '你還沒發過文。') : null,
       data.map(p => h('div', {},
         p.status === 'held' ? h('div', { class: 'notice warn' }, '⏳ 等岳志看過才公開（' + (p.hold_reason || '') + '）') : null,
-        postCard(p, urls[p.photo_path]))),
-      data.length < ids.length ? h('p', { class: 'hint' }, '有 ' + (ids.length - data.length) + ' 篇已經看不到（被藏起來或已刪除）。') : null,
+        postCard(p, urls[p.photo_path], mine.has(p.id)))),
       h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁')));
   }
 
-  // ---------- 版規 ----------
+  // ---------- 版規、隱私權 ----------
   function pageRules() {
     fab.hidden = false;
     render(h('section', { class: 'card rules' },
@@ -450,11 +565,25 @@
         h('li', {}, h('b', {}, '對事不對人：'), '可以罵路燈、罵水溝、罵制度，不要點名罵特定的人（包括公務員、民代、鄰居）。對公所服務不滿，請描述事情經過，不要寫人名或外號。'),
         h('li', {}, h('b', {}, '不造謠：'), '沒確認的事請寫「聽說」「我看到」，不要寫成事實。'),
         h('li', {}, h('b', {}, '不貼個資：'), '不要寫電話、地址門牌、車牌、別人的全名；照片不要拍到別人的臉或車牌。'),
-        h('li', {}, h('b', {}, '歡迎給解方：'), '留言可以是「我也遇過」，更歡迎「我試過這個辦法」「可以打這個專線」。'),
-        h('li', {}, h('b', {}, '小志會先篩：'), '有些文字或附照片的文，會先保留給岳志看過才公開，不是刪掉。'),
-        h('li', {}, h('b', {}, '大家一起顧：'), '看到不妥的內容可以按「檢舉」；岳志有權把違反版規的內容藏起來。'),
+        h('li', {}, h('b', {}, '歡迎給點子：'), '遇過一樣的事就按「🙋 我也遇過」；有解法或經驗就按「💡 我有點子」，好點子大家按讚會排到前面。'),
+        h('li', {}, h('b', {}, '小志會先篩：'), '有些文字或附照片的內容，會先保留給岳志看過才公開，不是刪掉。'),
+        h('li', {}, h('b', {}, '大家一起顧：'), '看到不妥的內容可以按「檢舉」；岳志有權把違反版規的內容藏起來，屢勸不聽的帳號會被暫停使用。'),
         h('li', {}, h('b', {}, '這裡不是官方管道：'), '急事、危險請打 1999（花蓮縣民服務專線）或 110／119。')),
       h('p', { class: 'hint' }, '「小人物已反映」章：代表岳志已經把這個問題帶去反映，不代表已經解決，也不保證每件都追到底。')),
+      h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁')));
+  }
+  function pagePrivacy() {
+    fab.hidden = false;
+    render(h('section', { class: 'card rules' },
+      h('h1', {}, '🔒 隱私權說明'),
+      h('p', {}, '「小人物吐苦水」由林岳志個人維護。'),
+      h('ol', {},
+        h('li', {}, h('b', {}, '收集什麼：'), '你用 LINE 登入時，我們會收到 LINE 給的「使用者代號」和「LINE 名稱」。不會收集你的電話、Email 或好友名單。'),
+        h('li', {}, h('b', {}, '為什麼收集：'), '避免有人亂發文、洗版；有人違反版規時，可以暫停他的帳號，必要時聯繫。'),
+        h('li', {}, h('b', {}, '誰看得到：'), '只有網站管理者（林岳志）看得到你的 LINE 名稱。其他人只看得到「花蓮市民 #編號」。'),
+        h('li', {}, h('b', {}, '你發的內容：'), '文章、點子、照片在公開後所有人都看得到，請不要寫個資。'),
+        h('li', {}, h('b', {}, '存在哪裡：'), '資料存在 Supabase 雲端資料庫（新加坡機房）。'),
+        h('li', {}, h('b', {}, '想刪除資料：'), '請透過岳志的臉書粉專私訊聯絡，我們會刪除你的帳號資料。'))),
       h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁')));
   }
 
@@ -464,10 +593,15 @@
     let m;
     if (hash === '#/new') return pageNew();
     if (hash === '#/rules') return pageRules();
+    if (hash === '#/privacy') return pagePrivacy();
     if (hash === '#/mine') return pageMine();
     if ((m = hash.match(/^#\/post\/(\d+)$/))) return pageDetail(Number(m[1]));
     return pageList();
   }
   window.addEventListener('hashchange', route);
-  route();
+  (async () => {
+    await finishLineLoginIfAny();
+    await loadMe();
+    route();
+  })();
 })();

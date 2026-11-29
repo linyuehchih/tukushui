@@ -5,7 +5,8 @@
   const C = window.TKS_CONFIG;
   const app = document.getElementById('app');
   const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,report_count,reflected_note,reflected_at';
-  const COMMENT_COLS = 'id,created_at,post_id,citizen_no,body,status,hold_reason,report_count';
+  const COMMENT_COLS = 'id,created_at,post_id,citizen_no,body,status,hold_reason,report_count,like_count';
+  const members = new Map(); // 市民編號 → { line_name, banned, user_id }（只有管理員讀得到）
 
   if (!window.supabase) { app.textContent = '網頁載入失敗，請檢查網路後重新整理。'; return; }
   // 管理頁用自己的登入資料，不會跟一般發文的匿名身分混在一起
@@ -107,7 +108,10 @@
         if (r.error) { body.replaceChildren(h('div', { class: 'notice err' }, errText(r.error))); return; }
         comments = r.data;
       }
-      const urls = await signedUrls(posts.map(p => p.photo_path));
+      const [urls] = await Promise.all([
+        signedUrls(posts.map(p => p.photo_path)),
+        loadMembers(posts.map(p => p.citizen_no).concat(comments.map(c => c.citizen_no)))
+      ]);
       const parts = [];
       if (tab === 'held') parts.push(h('p', { class: 'hint' }, '舊的在上面。放行＝公開；下架＝藏起來（之後還能救回）。'));
       if (posts.length) {
@@ -115,13 +119,36 @@
         posts.forEach(p => parts.push(postCard(p, urls[p.photo_path])));
       }
       if (comments.length) {
-        parts.push(h('h2', {}, '留言（' + comments.length + '）'));
+        parts.push(h('h2', {}, '點子（' + comments.length + '）'));
         comments.forEach(c => parts.push(commentCard(c)));
       }
       if (!parts.length || (!posts.length && !comments.length)) {
         parts.push(h('p', { class: 'empty' }, tab === 'held' ? '目前沒有要審的，太好了 🎉' : '這裡是空的。'));
       }
       body.replaceChildren(...parts);
+    }
+
+    async function loadMembers(nos) {
+      const need = [...new Set(nos.filter(n => n != null && !members.has(n)))];
+      if (!need.length) return;
+      const { data } = await sb.from('devices').select('user_id,citizen_no,line_name,banned').in('citizen_no', need);
+      (data || []).forEach(d => members.set(d.citizen_no, d));
+    }
+    // 顯示 LINE 名稱＋封鎖按鈕（只有管理頁看得到）
+    function memberTag(no) {
+      const m = members.get(no);
+      if (!m) return h('span', {}, '市民 #' + no);
+      const btn = h('button', { class: 'btn link small' + (m.banned ? '' : ' danger'), onclick: async () => {
+        const toBan = !m.banned;
+        if (!confirm(toBan
+          ? '確定要暫停「' + (m.line_name || '市民 #' + no) + '」嗎？\n暫停後他不能再發文、提點子、按讚（已發的內容不會自動下架）。'
+          : '確定要恢復「' + (m.line_name || '市民 #' + no) + '」嗎？')) return;
+        const { error } = await sb.from('devices').update({ banned: toBan }).eq('user_id', m.user_id);
+        if (error) { toast('失敗：' + errText(error)); return; }
+        m.banned = toBan; toast(toBan ? '已暫停這個帳號' : '已恢復這個帳號'); load();
+      } }, m.banned ? '恢復帳號' : '暫停帳號');
+      return h('span', {}, '市民 #' + no + '（LINE：' + (m.line_name || '未提供') + '）',
+        m.banned ? h('b', { class: 'danger' }, ' 已暫停') : null, ' ', btn);
     }
 
     async function setPost(id, fields, okMsg) {
@@ -166,20 +193,21 @@
         ? h('button', { class: 'btn link small', onclick: async () => {
             const { data, error } = await sb.from('comments').select(COMMENT_COLS).eq('post_id', p.id).eq('status', 'public').order('created_at');
             if (error) { toast(errText(error)); return; }
+            await loadMembers(data.map(cm => cm.citizen_no));
             commentsBox.replaceChildren(h('div', { class: 'sub' }, data.map(cm => commentCard(cm, true))));
-          } }, '看這篇的 ' + p.comment_count + ' 則留言')
+          } }, '看這篇的 ' + p.comment_count + ' 個點子')
         : null;
 
       return h('article', { class: 'card' },
         h('div', { class: 'meta' },
           h('span', { class: 'tag' }, c.icon + ' ' + c.name),
-          h('span', {}, '📍 ' + p.village), h('span', {}, '市民 #' + p.citizen_no),
+          h('span', {}, '📍 ' + p.village), memberTag(p.citizen_no),
           h('span', {}, when(p.created_at)), h('a', { href: 'index.html#/post/' + p.id, target: '_blank' }, '#' + p.id)),
         p.hold_reason ? h('div', { class: 'reason' }, '原因：' + p.hold_reason) : null,
         p.report_count ? h('div', { class: 'reason' }, '被檢舉 ' + p.report_count + ' 次') : null,
         h('div', { class: 'body' }, p.body),
         url ? h('img', { class: 'photo', src: url, alt: '附圖' }) : (p.photo_path ? h('p', { class: 'hint' }, '（照片讀取失敗）') : null),
-        h('div', { class: 'counts' }, h('span', {}, '🙋 ' + p.me_too_count), h('span', {}, '💬 ' + p.comment_count)),
+        h('div', { class: 'counts' }, h('span', {}, '🙋 ' + p.me_too_count), h('span', {}, '💡 ' + p.comment_count)),
         h('div', { class: 'actions' }, actions, showComments),
         commentsBox, stampBox);
     }
@@ -188,10 +216,10 @@
       const actions = [];
       if (cm.status !== 'public') actions.push(h('button', { class: 'btn primary small', onclick: () => setComment(cm.id, { status: 'public', hold_reason: null }, '已放行公開') }, '✅ 放行'));
       if (cm.status !== 'hidden') actions.push(h('button', { class: 'btn small danger', onclick: () => {
-        if (confirm('確定要把這則留言藏起來嗎？')) setComment(cm.id, { status: 'hidden' }, '已藏起來');
+        if (confirm('確定要把這個點子藏起來嗎？')) setComment(cm.id, { status: 'hidden' }, '已藏起來');
       } }, '🙈 下架'));
       const inner = [
-        h('div', { class: 'meta' }, h('span', {}, '市民 #' + cm.citizen_no), h('span', {}, when(cm.created_at)),
+        h('div', { class: 'meta' }, memberTag(cm.citizen_no), h('span', {}, when(cm.created_at)), h('span', {}, '👍 ' + (cm.like_count || 0)),
           compact ? null : h('a', { href: 'index.html#/post/' + cm.post_id, target: '_blank' }, '在文章 #' + cm.post_id)),
         cm.hold_reason ? h('div', { class: 'reason' }, '原因：' + cm.hold_reason) : null,
         cm.report_count ? h('div', { class: 'reason' }, '被檢舉 ' + cm.report_count + ' 次') : null,
