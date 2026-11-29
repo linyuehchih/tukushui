@@ -16,6 +16,24 @@ window.TKS_CONFIG = {
     { id: 'other',   name: '其他', icon: '💬', hint: '以上都不是的，都可以放這裡' }
   ],
 
+  // 已向哪裡反映（2026-11-29：發文必勾一項，可選「還沒反映」）
+  reportedTo: [
+    { id: 'city',    name: '花蓮市公所', note: '市長信箱、市民報馬仔' },
+    { id: 'county',  name: '花蓮縣政府', note: '1999 縣民熱線、縣長信箱' },
+    { id: 'village', name: '里長' },
+    { id: 'police',  name: '警察局' },
+    { id: 'other',   name: '其他單位' },
+    { id: 'none',    name: '還沒反映' }
+  ],
+  // 官方反映管道（版規第 1 條、選「還沒反映」時顯示）
+  officialChannels: [
+    { name: '1999 縣民熱線', how: '直接撥 1999（前 5 分鐘免費）', url: 'tel:1999' },
+    { name: '市民報馬仔（路燈、路面、水溝、反射鏡、標線報修）', how: '花蓮市公所網路報修', url: 'https://hcogao.fugububble.net/report' },
+    { name: '花蓮市長信箱', how: '市政建議與反映，3 個工作天內回覆', url: 'https://hcogao.fugububble.net/mayormail' },
+    { name: '花蓮縣長電子民意信箱', how: '縣政府業務（交通號誌、環保、社福等）', url: 'https://serviceonline.hl.gov.tw/html/maillist' },
+    { name: '緊急危險', how: '110 報警、119 消防救護', url: 'tel:110' }
+  ],
+
   // 花蓮市各里（依聯合里分組；上線前再對一次市公所正式名單）
   areas: [
     { id: 'min', name: '民字頭', groups: [
@@ -36,5 +54,6 @@ window.TKS_CONFIG = {
   pageSize: 20,
   postMax: 500,
   commentMax: 300,
+  replyMax: 500,
   photoMaxWidth: 1280
 };

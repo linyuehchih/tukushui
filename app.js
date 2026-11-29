@@ -6,7 +6,7 @@
   const app = document.getElementById('app');
   const fab = document.getElementById('fab');
   const who = document.getElementById('who');
-  const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,reflected_note,reflected_at';
+  const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,reflected_note,reflected_at,reported_to,reported_other,official_reply';
   const IDEA_COLS = 'id,created_at,citizen_no,body,status,like_count';
 
   if (!window.supabase) {
@@ -196,6 +196,25 @@
     return h('div', { class: 'stamp' }, h('b', {}, '✅ 小人物已反映'),
       p.reflected_note || '', ' ', h('span', { class: 'meta' }, timeAgo(p.reflected_at)));
   }
+  // 已向哪裡反映（文字）
+  function reportedText(p) {
+    const ids = p.reported_to || [];
+    if (!ids.length) return '';
+    if (ids.includes('none')) return '還沒向官方反映';
+    return '已向 ' + ids.map(id => id === 'other' ? (p.reported_other || '其他單位')
+      : (C.reportedTo.find(r => r.id === id) || { name: id }).name).join('、') + ' 反映';
+  }
+  function reportedBox(p) {
+    const t = reportedText(p);
+    if (!t) return null;
+    return h('div', { class: 'official' },
+      h('div', {}, '📮 ' + t),
+      p.official_reply ? h('div', { class: 'official-reply' }, h('b', {}, '官方回覆：'), p.official_reply) : null);
+  }
+  function channelList() {
+    return h('ul', { class: 'channels' }, C.officialChannels.map(c =>
+      h('li', {}, h('a', { href: c.url, target: c.url.startsWith('http') ? '_blank' : null, rel: 'noopener' }, c.name), '：', c.how)));
+  }
   function postMeta(p) {
     const c = catOf(p.category);
     return h('div', { class: 'meta' },
@@ -297,6 +316,7 @@
       h('a', { class: 'post-link', href: '#/post/' + p.id },
         postMeta(p),
         h('div', { class: 'body clip' }, p.body),
+        reportedText(p) ? h('div', { class: 'rep-tag' }, '📮 ' + reportedText(p) + (p.official_reply ? '・有官方回覆' : '')) : null,
         url ? h('img', { class: 'thumb', src: url, alt: '附圖', loading: 'lazy' }) : null,
         stamp(p)),
       h('div', { class: 'counts' },
@@ -313,7 +333,7 @@
     const vilSel = villageSelect(draft.village);
     const body = h('textarea', { maxlength: String(C.postMax + 50), placeholder: '發生什麼事？在哪裡？多久了？\n例：國聯一路靠近○○路口的路燈壞了快一個禮拜，晚上很暗。' });
     body.value = draft.body || '';
-    const saveDraft = () => store.set('draft', { cat: catSel.value, village: vilSel.value, body: body.value });
+    const saveDraft = () => store.set('draft', Object.assign(store.get('draft', {}), { cat: catSel.value, village: vilSel.value, body: body.value }));
     [catSel, vilSel].forEach(el => el.addEventListener('change', saveDraft));
     const catHint = h('p', { class: 'hint' });
     const showCatHint = () => { const c = C.categories.find(x => x.id === catSel.value); catHint.textContent = c ? c.hint : '不知道選哪個？選「其他」也可以。'; };
@@ -338,6 +358,36 @@
       }
     });
 
+    // 已向哪裡反映＋官方回覆
+    const repChecks = C.reportedTo.map(r => {
+      const cb = h('input', { type: 'checkbox', value: r.id });
+      cb.checked = (draft.rep || []).includes(r.id);
+      return { r, cb, label: h('label', { class: 'check' }, cb, ' ' + r.name, r.note ? h('small', {}, '（' + r.note + '）') : null) };
+    });
+    const otherIn = h('input', { type: 'text', maxlength: '30', placeholder: '是哪個單位？例如：環保局、公路局' });
+    otherIn.value = draft.other || '';
+    const noneInfo = h('div', { class: 'notice warn' },
+      h('p', {}, h('b', {}, '建議先向官方反映，問題比較快處理：')), channelList(),
+      h('p', {}, '還是想先在這裡說也可以，大家可能有點子！'));
+    const replyTa = h('textarea', { maxlength: String(C.replyMax + 50), style: 'min-height:100px',
+      placeholder: '官方怎麼回覆你？可以貼上回覆內容或寫重點（不要貼承辦人姓名、電話）。還沒回覆可以寫「已反映 2 週沒回覆」。' });
+    replyTa.value = draft.reply || '';
+    const replyBox = h('div', {}, h('label', { class: 'field' }, '官方怎麼回覆？（選填）'), replyTa, counterFor(replyTa, C.replyMax));
+    function syncRep(changed) {
+      const none = repChecks.find(x => x.r.id === 'none').cb;
+      if (changed && changed.value === 'none' && changed.checked) repChecks.forEach(x => { if (x.r.id !== 'none') x.cb.checked = false; });
+      if (changed && changed.value !== 'none' && changed.checked) none.checked = false;
+      const other = repChecks.find(x => x.r.id === 'other').cb.checked;
+      otherIn.hidden = !other;
+      noneInfo.hidden = !none.checked;
+      replyBox.hidden = none.checked;
+      store.set('draft', Object.assign(store.get('draft', {}), {
+        rep: repChecks.filter(x => x.cb.checked).map(x => x.r.id), other: otherIn.value, reply: replyTa.value }));
+    }
+    repChecks.forEach(x => x.cb.addEventListener('change', () => syncRep(x.cb)));
+    [otherIn, replyTa].forEach(el => el.addEventListener('input', () => syncRep(null)));
+    syncRep(null);
+
     const agree = h('input', { type: 'checkbox', id: 'agree' });
     const msg = h('div', {});
     const submit = h('button', { type: 'submit', class: 'btn primary block' }, '送出');
@@ -351,6 +401,10 @@
       if (!vilSel.value) problems.push('請選地區');
       if (text.length < 5) problems.push('內容至少寫 5 個字');
       if (text.length > C.postMax) problems.push('內容最多 ' + C.postMax + ' 字');
+      const rep = repChecks.filter(x => x.cb.checked).map(x => x.r.id);
+      if (!rep.length) problems.push('請勾選「已經向哪裡反映」（還沒反映也請勾）');
+      if (rep.includes('other') && !otherIn.value.trim()) problems.push('請寫是哪個單位');
+      if (replyTa.value.trim().length > C.replyMax) problems.push('官方回覆最多 ' + C.replyMax + ' 字');
       if (!agree.checked) problems.push('請勾選「我看過版規了」');
       if (problems.length) { msg.append(h('div', { class: 'notice err' }, problems.join('、'))); return; }
 
@@ -363,7 +417,9 @@
           if (up.error) throw new Error('照片上傳失敗，請換一張或先不附照片。');
         }
         const { data, error } = await sb.from('posts')
-          .insert({ category: catSel.value, village: vilSel.value, body: text, photo_path })
+          .insert({ category: catSel.value, village: vilSel.value, body: text, photo_path,
+            reported_to: rep, reported_other: rep.includes('other') ? otherIn.value.trim() : null,
+            official_reply: rep.includes('none') ? null : (replyTa.value.trim() || null) })
           .select('id,status,hold_reason,citizen_no').single();
         if (error) throw error;
         if (!me.citizenNo) { me.citizenNo = data.citizen_no; drawWho(); }
@@ -392,6 +448,8 @@
       h('label', { class: 'field', for: 'body' }, '想說什麼'),
       body, counterFor(body, C.postMax),
       h('p', { class: 'hint' }, '對事不對人：可以罵路燈、罵水溝，請不要點名特定的人，也不要寫電話、門牌、車牌。'),
+      h('div', { class: 'field' }, '已經向哪裡反映？（可複選，至少勾一項）'),
+      h('div', { class: 'checks' }, repChecks.map(x => x.label)), otherIn, noneInfo, replyBox,
       h('div', { class: 'field' }, '照片（選填，最多 1 張）'),
       h('div', { class: 'photo-pick' },
         h('label', { class: 'btn small', for: 'photo-in' }, '📷 選照片'), fileIn, preview, removeBtn),
@@ -506,6 +564,7 @@
       h('article', { class: 'card' },
         postMeta(p),
         h('div', { class: 'body' }, p.body),
+        reportedBox(p),
         urls[p.photo_path] ? h('img', { class: 'photo', src: urls[p.photo_path], alt: '附圖' }) : null,
         stamp(p),
         h('div', { class: 'actions' },
@@ -562,13 +621,13 @@
     render(h('section', { class: 'card rules' },
       h('h1', {}, '📜 版規'),
       h('ol', {},
+        h('li', {}, h('b', {}, '先向官方反映：'), '遇到問題，請先找官方管道；收到回覆但不滿意、或一直沒回覆，再來這裡吐苦水、找大家想辦法。發文時請勾選「已經向哪裡反映」，有官方回覆也可以一起貼上。急事、危險請直接打 110／119。', channelList()),
         h('li', {}, h('b', {}, '對事不對人：'), '可以罵路燈、罵水溝、罵制度，不要點名罵特定的人（包括公務員、民代、鄰居）。對公所服務不滿，請描述事情經過，不要寫人名或外號。'),
         h('li', {}, h('b', {}, '不造謠：'), '沒確認的事請寫「聽說」「我看到」，不要寫成事實。'),
         h('li', {}, h('b', {}, '不貼個資：'), '不要寫電話、地址門牌、車牌、別人的全名；照片不要拍到別人的臉或車牌。'),
         h('li', {}, h('b', {}, '歡迎給點子：'), '遇過一樣的事就按「🙋 我也遇過」；有解法或經驗就按「💡 我有點子」，好點子大家按讚會排到前面。'),
         h('li', {}, h('b', {}, '小志會先篩：'), '有些文字或附照片的內容，會先保留給岳志看過才公開，不是刪掉。'),
-        h('li', {}, h('b', {}, '大家一起顧：'), '看到不妥的內容可以按「檢舉」；岳志有權把違反版規的內容藏起來，屢勸不聽的帳號會被暫停使用。'),
-        h('li', {}, h('b', {}, '這裡不是官方管道：'), '急事、危險請打 1999（花蓮縣民服務專線）或 110／119。')),
+        h('li', {}, h('b', {}, '大家一起顧：'), '看到不妥的內容可以按「檢舉」；岳志有權把違反版規的內容藏起來，屢勸不聽的帳號會被暫停使用。')),
       h('p', { class: 'hint' }, '「小人物已反映」章：代表岳志已經把這個問題帶去反映，不代表已經解決，也不保證每件都追到底。')),
       h('p', {}, h('a', { class: 'btn link', href: '#/' }, '← 回首頁')));
   }

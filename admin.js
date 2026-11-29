@@ -4,7 +4,7 @@
 
   const C = window.TKS_CONFIG;
   const app = document.getElementById('app');
-  const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,report_count,reflected_note,reflected_at';
+  const POST_COLS = 'id,created_at,citizen_no,category,village,body,photo_path,status,hold_reason,me_too_count,comment_count,report_count,reflected_note,reflected_at,reported_to,reported_other,official_reply';
   const COMMENT_COLS = 'id,created_at,post_id,citizen_no,body,status,hold_reason,report_count,like_count';
   const members = new Map(); // 市民編號 → { line_name, banned, user_id }（只有管理員讀得到）
 
@@ -206,6 +206,11 @@
         p.hold_reason ? h('div', { class: 'reason' }, '原因：' + p.hold_reason) : null,
         p.report_count ? h('div', { class: 'reason' }, '被檢舉 ' + p.report_count + ' 次') : null,
         h('div', { class: 'body' }, p.body),
+        (p.reported_to || []).length ? h('div', { class: 'official' },
+          h('div', {}, '📮 ' + ((p.reported_to || []).includes('none') ? '還沒向官方反映'
+            : '已向 ' + p.reported_to.map(id => id === 'other' ? (p.reported_other || '其他單位')
+              : (C.reportedTo.find(r => r.id === id) || { name: id }).name).join('、') + ' 反映')),
+          p.official_reply ? h('div', { class: 'official-reply' }, h('b', {}, '官方回覆：'), p.official_reply) : null) : null,
         url ? h('img', { class: 'photo', src: url, alt: '附圖' }) : (p.photo_path ? h('p', { class: 'hint' }, '（照片讀取失敗）') : null),
         h('div', { class: 'counts' }, h('span', {}, '🙋 ' + p.me_too_count), h('span', {}, '💡 ' + p.comment_count)),
         h('div', { class: 'actions' }, actions, showComments),
