@@ -48,7 +48,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .search .btn { white-space: nowrap; flex-shrink: 0; }
 .brand small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand > span { min-width: 0; }
-.search input { flex: 1; }
+.search input { flex: 1 1 0; min-width: 0; } /* 手機字體放大時，讓搜尋框縮小，不要把按鈕擠出畫面 */
 .idea-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .like { min-width: 64px; }
 .checks { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 4px 0 8px; }
@@ -90,12 +90,12 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 16px; }
 }
 .stamp b { margin-right: 6px; }
 
-.filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin: 8px 0; }
 .filters select { width: 100%; }
 .seg { display: flex; gap: 6px; margin: 8px 0 0; }
 .seg button { flex: 1; }
 
-select, input[type=text], textarea {
+select, input[type=text], input[type=search], textarea {
   width: 100%;
   border: 1px solid #d8cab4; border-radius: 10px;
   background: #fff; padding: 10px 12px; min-height: 48px;
