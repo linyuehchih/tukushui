@@ -6,10 +6,10 @@
   <meta name="robots" content="noindex, nofollow">
   <title>管理頁｜小人物吐苦水</title>
   <link rel="icon" href="img/xiaorenwu.jpg">
-  <link rel="stylesheet" href="style.css?v=5d4ac0b7">
+  <link rel="stylesheet" href="style.css?v=93686d3a">
   <style>
-    .tabs { display: flex; gap: 6px; margin: 8px 0; }
-    .tabs button { flex: 1; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+    @media (min-width: 600px) { .tabs { grid-template-columns: repeat(3, 1fr); } }
     .reason { color: var(--warn); font-weight: 700; font-size: 15px; }
     .badge { background: #b3261e; color: #fff; border-radius: 999px; padding: 0 8px; font-size: 13px; margin-left: 4px; }
     .sub { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
@@ -20,7 +20,7 @@
   <header class="top">
     <a class="brand" href="admin.html">
       <img src="img/xiaorenwu.jpg" alt="小人物" width="44" height="44">
-      <span><strong>小人物吐苦水｜管理頁</strong><small>只有岳志能進來</small></span>
+      <span><strong>小人物吐苦水｜管理頁</strong><small>只有管理員能進來</small></span>
     </a>
   </header>
   <main id="app" aria-live="polite"></main>
@@ -28,7 +28,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-  <script src="config.js?v=abd27396"></script>
-  <script src="admin.js?v=3fed5927"></script>
+  <script src="config.js?v=bb34e370"></script>
+  <script src="admin.js?v=9502f669"></script>
 </body>
 </html>

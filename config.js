@@ -54,6 +54,9 @@ window.TKS_CONFIG = {
   pageSize: 20,
   postMax: 500,
   commentMax: 300,
-  replyMax: 500,
+  replyMax: 500,           // 官方回覆字數上限
+  appealMax: 300,          // 申覆字數上限
+  // 下架原因快速選項（管理頁用；選「其他」要自己寫）
+  hideReasons: ['點名特定人', '含個資', '內容未證實', '廣告', '重複發文', '其他'],
   photoMaxWidth: 1280
 };
