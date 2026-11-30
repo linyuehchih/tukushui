@@ -443,6 +443,24 @@
     pageNew(p, urls[p.photo_path]);
   }
 
+  // 發新文前先跳版規第 1 條。按「繼續」後記在這個分頁，中途登入 LINE 回來不會再跳；離開發文頁就重新算。
+  function remindOfficialFirst() {
+    if (once.get('new-ok')) return;
+    const title = h('h2', { id: 'remind-title', tabindex: '-1' }, '📜 版規第 1 條：先向官方反映');
+    const dlg = h('dialog', { class: 'remind', 'aria-labelledby': 'remind-title' },
+      title,
+      h('p', {}, '遇到問題，請先找官方管道，通常比較快處理；收到回覆但不滿意、或一直沒回覆，再來這裡吐苦水、找大家想辦法。'),
+      channelList(),
+      h('button', { type: 'button', class: 'btn primary block', onclick: () => { once.set('new-ok', true); dlg.remove(); } }, '我知道了，繼續發文'),
+      h('button', { type: 'button', class: 'btn block', onclick: () => { dlg.remove(); location.hash = '#/'; } }, '先不發，回首頁'));
+    // 按 Esc 或手機返回鍵關掉提醒窗＝先不發
+    dlg.addEventListener('cancel', ev => { ev.preventDefault(); dlg.remove(); location.hash = '#/'; });
+    if (!dlg.showModal) return; // 很舊的瀏覽器沒有彈出視窗功能，就直接進發文頁
+    app.append(dlg);
+    dlg.showModal();
+    title.focus(); // 讓畫面從標題開始，不要自動停在第一個電話連結上
+  }
+
   // editing 有值＝編輯舊文，沒有＝發新文
   function pageNew(editing, oldPhotoUrl) {
     if (needLogin('#/new', '發文要先登入。別人只看得到「花蓮市民 #編號」。')) return;
@@ -830,8 +848,11 @@
   function route() {
     const hash = location.hash || '#/';
     let m;
+    const oldRemind = app.querySelector('dialog.remind');
+    if (oldRemind) oldRemind.remove(); // 有些頁面要等資料才換畫面，先把提醒窗收掉
+    if (hash !== '#/new') once.del('new-ok');
     if (hash === '#/admin-login') return pageAdminLogin();
-    if (hash === '#/new') return pageNew();
+    if (hash === '#/new') { pageNew(); return remindOfficialFirst(); }
     if (hash === '#/rules') return pageRules();
     if (hash === '#/privacy') return pagePrivacy();
     if (hash === '#/mine') return pageMine();
