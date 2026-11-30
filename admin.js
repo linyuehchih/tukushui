@@ -146,29 +146,87 @@
 
     // ---------- 成員管理（最高管理員） ----------
     let memberQuery = '';
+    // 傳送程式（Edge Function notify）：查誰已加好友、傳測試通知
+    async function callNotify(args) {
+      const { data, error } = await sb.functions.invoke('notify', { body: args });
+      if (error || !data) return { ok: false, ready: false, error: '通知功能連不上，請稍後再試' };
+      return data;
+    }
     async function loadPeople() {
       const q = h('input', { type: 'text', placeholder: '🔍 搜尋名稱或市民編號', 'aria-label': '搜尋成員' });
       q.value = memberQuery;
       const list = h('div', {});
+      const lineBox = h('div', {});
+      let people = [];
+      const notify = { on: new Set(), loaded: false, line: null }; // line：傳送程式回報的狀態
+      function draw() {
+        list.replaceChildren(...(people.length ? people.map(m => personCard(m, search, notify, draw)) : [h('p', { class: 'empty' }, '找不到符合的成員。')]));
+      }
       async function search() {
-        const { data, error } = await sb.rpc('list_members', { p_q: memberQuery });
-        if (error) { list.replaceChildren(h('div', { class: 'notice err' }, errText(error))); return; }
-        list.replaceChildren(...(data.length ? data.map(m => personCard(m, search)) : [h('p', { class: 'empty' }, '找不到符合的成員。')]));
+        const [found, on] = await Promise.all([sb.rpc('list_members', { p_q: memberQuery }), sb.rpc('list_notify')]);
+        if (found.error) { list.replaceChildren(h('div', { class: 'notice err' }, errText(found.error))); return; }
+        notify.loaded = !on.error;
+        notify.on = new Set((on.data || []).map(Number));
+        if (on.error) toast('通知名單讀取失敗：' + errText(on.error));
+        people = found.data;
+        draw();
+      }
+      async function checkLine() {
+        lineBox.replaceChildren(h('p', { class: 'hint' }, '🔔 檢查通知帳號中…'));
+        notify.line = await callNotify({ action: 'status' });
+        const s = notify.line;
+        lineBox.replaceChildren(s.ready
+          ? h('p', { class: 'hint' }, '🔔 打勾的人由「' + s.name + '」傳 LINE：早上 6 點固定傳待處理件數，中午 12 點有待處理才傳。對方要先加好友',
+            s.addUrl ? ['：', h('a', { href: s.addUrl, target: '_blank', rel: 'noopener' }, '加好友連結')] : null, '。')
+          : h('div', { class: 'notice warn' }, '🔔 LINE 通知目前不能用：' + (s.error || '還沒設定好')));
+        draw();
       }
       body.replaceChildren(
         h('p', { class: 'hint' }, '只列出用 LINE 登入過網站的人。審核員可以放行、下架內容，看得到待審內容與照片，看不到 LINE 名稱。'),
+        lineBox,
         h('form', { class: 'search', onsubmit: (ev) => { ev.preventDefault(); memberQuery = q.value.trim(); search(); } },
           q, h('button', { type: 'submit', class: 'btn small' }, '搜尋')),
         list);
       await search();
+      checkLine();
     }
-    function personCard(m, reload) {
+    // 打勾決定誰收 LINE 通知（只有最高管理員和審核員有這一列）
+    function notifyRow(m, name, notify, redraw) {
+      if (m.role === 'member' || !notify.loaded) return null;
+      const on = notify.on.has(Number(m.citizen_no));
+      const box = h('input', { type: 'checkbox', checked: on, onchange: async () => {
+        const want = box.checked;
+        if (want && m.role === 'moderator' && !confirm('請先問過本人。\n確定要讓「' + name + '」收 LINE 待處理通知嗎？')) { box.checked = false; return; }
+        box.disabled = true;
+        const { error } = await sb.rpc('set_notify', { p_citizen_no: m.citizen_no, p_on: want });
+        if (error) toast('失敗：' + errText(error));
+        else { if (want) notify.on.add(Number(m.citizen_no)); else notify.on.delete(Number(m.citizen_no)); toast(want ? '已開啟 LINE 通知' : '已關閉 LINE 通知'); }
+        redraw();
+      } });
+      const s = notify.line;
+      const found = s && s.ready ? (s.people || []).find(p => Number(p.citizen_no) === Number(m.citizen_no)) : null;
+      const friend = found ? found.friend : null;
+      const test = on && s && s.ready && !m.banned ? h('button', { type: 'button', class: 'btn small', onclick: async () => {
+        if (!confirm('確定要傳一則測試通知給「' + name + '」嗎？')) return;
+        test.disabled = true;
+        const r = await callNotify({ action: 'test', citizen_no: Number(m.citizen_no) });
+        test.disabled = false;
+        toast(r.ok ? '測試通知已送出' : '沒有送出：' + (r.error || '請稍後再試'));
+      } }, '傳測試通知') : null;
+      return h('div', { class: 'notify-row' },
+        h('label', { class: 'check' }, box, '🔔 LINE 通知'),
+        friend === true ? h('span', { class: 'hint' }, '✅ 已加好友')
+          : friend === false ? h('span', { class: 'hint danger' }, '⚠️ 尚未加好友（收不到）') : null,
+        on && m.banned ? h('span', { class: 'hint danger' }, '暫停中，不會傳送') : null,
+        test);
+    }
+    function personCard(m, reload, notify, redraw) {
       const name = m.line_name || '市民 #' + m.citizen_no;
       const actions = [];
       if (m.role !== 'owner') {
         const isMod = m.role === 'moderator';
         actions.push(h('button', { class: 'btn small' + (isMod ? '' : ' primary'), onclick: async () => {
-          if (!confirm(isMod ? '確定要移除「' + name + '」的審核員資格嗎？'
+          if (!confirm(isMod ? '確定要移除「' + name + '」的審核員資格嗎？\nLINE 通知的打勾也會一起取消。'
             : '確定要指定「' + name + '」（市民 #' + m.citizen_no + '）當審核員嗎？\n對方可以放行、下架內容，看得到待審內容與照片。')) return;
           const { error } = await sb.rpc('set_moderator', { p_citizen_no: m.citizen_no, p_on: !isMod });
           if (error) toast('失敗：' + errText(error)); else toast(isMod ? '已移除審核員' : '已指定為審核員');
@@ -190,6 +248,7 @@
           m.banned ? h('b', { class: 'danger' }, ' 已暫停') : null),
         h('div', { class: 'meta' }, h('span', {}, '市民 #' + m.citizen_no),
           h('span', {}, m.last_login_at ? '最後登入 ' + when(m.last_login_at) : '尚無登入紀錄')),
+        notifyRow(m, name, notify, redraw),
         actions.length ? h('div', { class: 'actions' }, actions) : null);
     }
 
