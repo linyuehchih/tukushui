@@ -65,6 +65,25 @@
     set(k, v) { try { sessionStorage.setItem('tks-' + k, JSON.stringify(v)); } catch (e) { /* 不能存也沒關係 */ } },
     del(k) { try { sessionStorage.removeItem('tks-' + k); } catch (e) { /* 沒關係 */ } }
   };
+  // LINE 登入暫存：手機上 LINE App 登入完，常會「開新分頁」回到網站，
+  // 新分頁讀不到 sessionStorage，所以改存 localStorage（同網站的分頁都讀得到），15 分鐘後失效
+  const loginStash = {
+    get() {
+      try {
+        const v = JSON.parse(localStorage.getItem('tks-login') || 'null')
+          || JSON.parse(sessionStorage.getItem('tks-login') || 'null'); // 舊版存在這裡
+        return v && (!v.at || Date.now() - v.at < 15 * 60000) ? v : null;
+      } catch (e) { return null; }
+    },
+    set(v) {
+      try { localStorage.setItem('tks-login', JSON.stringify(v)); }
+      catch (e) { once.set('login', v); } // localStorage 不能用時退回這個分頁
+    },
+    del() {
+      try { localStorage.removeItem('tks-login'); } catch (e) { /* 沒關係 */ }
+      once.del('login');
+    }
+  };
   const catOf = id => C.categories.find(c => c.id === id) || { name: '其他', icon: '💬' };
   function timeAgo(iso) {
     const s = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -100,7 +119,7 @@
   async function startLineLogin(next) {
     const state = randomStr(16), nonce = randomStr(16), verifier = randomStr(48);
     const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-    once.set('login', { state, nonce, verifier, next: next || location.hash || '#/' });
+    loginStash.set({ state, nonce, verifier, next: next || location.hash || '#/', at: Date.now() });
     const q = new URLSearchParams({
       response_type: 'code', client_id: C.lineChannelId, redirect_uri: redirectUri(),
       state, scope: 'openid profile', nonce, code_challenge: challenge, code_challenge_method: 'S256'
@@ -110,8 +129,8 @@
   async function finishLineLoginIfAny() {
     const qs = new URLSearchParams(location.search);
     if (!qs.has('code') && !qs.has('error')) return;
-    const saved = once.get('login');
-    once.del('login');
+    const saved = loginStash.get();
+    loginStash.del();
     const next = (saved && saved.next) || '#/';
     history.replaceState(null, '', redirectUri() + next);
     if (qs.has('error')) { toast('LINE 登入沒有完成'); return; }
@@ -861,6 +880,13 @@
     return pageList();
   }
   window.addEventListener('hashchange', () => { route(); if (location.hash !== '#/mine') refreshNews(); });
+  // 別的分頁登入或登出了（例如 LINE App 開新分頁回來），這個分頁也跟著更新
+  window.addEventListener('storage', async ev => {
+    if (ev.key !== 'tks-auth') return;
+    const was = !!me;
+    await loadMe();
+    if (was !== !!me) { route(); refreshNews(); }
+  });
   (async () => {
     await finishLineLoginIfAny();
     await loadMe();
